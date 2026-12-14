@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eagles Headbop</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#081917;color:#ebf8f0;font:16px Arial,sans-serif;min-height:100svh;display:grid;place-items:center;padding:20px}main{width:min(100%,1000px)}h1{font:italic 900 clamp(32px,6vw,70px)/.94 Arial;margin:0 0 16px;letter-spacing:-.055em}h1 span{color:#91f6c0}.stage{position:relative;max-width:100%;margin:auto;aspect-ratio:16/9;border-radius:16px;background:#17332f;overflow:hidden;display:grid;place-items:center}canvas{width:100%;height:100%;cursor:pointer;display:block}.pick{position:absolute;text-align:center;padding:16px}.pick p{margin:0 0 14px}.bar{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:16px 0}button,.file{background:#a5f8c9;color:#09251c;border:none;border-radius:9px;padding:12px 16px;font:700 15px Arial;cursor:pointer}button:disabled{opacity:.45}input[type=range]{accent-color:#91f6c0;width:100px}label{display:inline-flex;align-items:center;gap:9px}output{font-variant-numeric:tabular-nums}small{color:#aac4bb}[hidden]{display:none!important}
+details{padding:14px 18px;border:1px solid #37564e;border-radius:12px}summary{cursor:pointer;font-weight:bold}details p{color:#c0d4ca}#sliders{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px 22px}#sliders label{display:grid;grid-template-columns:1fr auto}#sliders input{grid-column:1/-1;width:100%}</style><main><h1>PHOTO <span>HEADBOP</span></h1>
+<div class="stage"><canvas width="1200" height="675" tabindex="0" role="button" aria-label="Bop the helmet"></canvas><div class="pick"><p id="message">Choose a photo to animate.</p><button id="choose">Choose photo</button></div></div><input type="file" id="file" accept="image/*" hidden>
+<div class="bar"><button id="change">Change photo</button><button id="aim" hidden>Set head position</button><button id="loop" aria-pressed="false" disabled>▶ Auto-bop</button><label>Tempo <input id="tempo" type="range" min="55" max="180" value="104"><output id="bpm">104 BPM</output></label><small>Tap the photo or press Space to bop.</small></div><div class="bar"><label>Video filename <input id="videoName" value="photo-headbop" maxlength="100"></label><button id="export" disabled>Download video</button><a class="file" id="saveVideo" hidden>Save finished video</a><label>Length <select id="duration"><option>3</option><option selected>5</option><option>10</option><option>15</option></select> seconds</label><label>Resolution <select id="resolution"><option value="1280">HD</option><option value="1920" selected>Full HD</option><option value="3840">Up to 4K</option></select></label><label>Frame rate <select id="fps"><option value="30" selected>30 fps</option><option value="60">60 fps</option></select></label><label>Quality <select id="quality"><option value="1" selected>High</option><option value="1.75">Maximum</option></select></label><small id="exportStatus" role="status"></small></div><details id="fit" hidden><summary>Body part settings</summary><p>Select a part and use Move point to place its center. Fit and rotate the oval to follow the body part. Place the gold dot at its joint. Use Bop rotation to set the direction and Reverse swing to add motion in the opposite direction.</p><div class="bar"><button id="add" type="button">Add point</button><select id="parts" aria-label="Body part"></select><label>Name <input id="partName" maxlength="32"></label><button id="remove" type="button">Remove point</button></div>
+<div class="bar"><label><input type="checkbox" id="custom"> Use a separate tempo</label><label id="localTempo" hidden>Part tempo <input type="range" id="partBpm" min="55" max="180" value="104"><output id="partRate"></output></label><small>Shared tempo is recommended to keep movements in sync.</small></div><div id="sliders"></div></details></main>
+<script>
+const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d'),file=document.querySelector('#file'),loop=document.querySelector('#loop'),tempo=document.querySelector('#tempo');
+let sourcePhoto;
+let ready=false,playing=false,frame=0,start=0,strength=1;
+const original=document.createElement('canvas');original.width=1200;original.height=675;
+const base=original.getContext('2d',{willReadFrequently:true});
+let cx=.5,cy=.29,radius=.15,aiming=false,tilt=.06,lift=.04,generation=0;
+const fit=document.querySelector('#fit'),controls={},points=[];
+let selected=null,adding=false;
+const parts=document.querySelector("#parts"),partName=document.querySelector("#partName"),custom=document.querySelector("#custom"),partBpm=document.querySelector("#partBpm"),remove=document.querySelector("#remove");
+const specs=[
+ ['width','Part width',25,300,100,'%'],['height','Part height',25,300,100,'%'],
+ ['pivot','Pivot height',-50,180,80,'%'],['side','Pivot offset',-100,100,0,'%'],
+ ['orientation','Bop area rotation',-180,180,0,'°'],['angle','Bop rotation',-60,60,5,'?'],['travel','Bounce distance',0,45,12,'%'],
+ ['return','Reverse swing',0,100,0,'%'],['blend','Edge softness',5,110,65,'%']];
+function setValue(id,n){const c=controls[id];c.input.value=n;c.out.value=n+c.unit}
+function point(name,x,y,radius){return {name,x,y,radius,bpm:Number(tempo.value),custom:false,settings:Object.fromEntries(specs.map(([id,,,,n])=>[id,n]))}}
+function updateParts(){
+ parts.replaceChildren(...points.map((p,i)=>new Option(p.name,i)));
+ parts.value=points.indexOf(selected);
+ partName.value=selected.name;
+ for(const [id] of specs)setValue(id,selected.settings[id]);
+ custom.checked=selected.custom;
+ partBpm.value=selected.bpm;
+ document.querySelector('#partRate').value=selected.bpm+' BPM';
+ document.querySelector('#localTempo').hidden=!selected.custom;
+ remove.disabled=points.length===1;
+}
+parts.onchange=()=>{selected=points[Number(parts.value)];setAim(false);updateParts();render(0)};
+partName.oninput=()=>{selected.name=partName.value.trim()||'Point';parts.options[parts.selectedIndex].textContent=selected.name};
+custom.onchange=()=>{selected.custom=custom.checked;updateParts()};
+partBpm.oninput=()=>{selected.bpm=Number(partBpm.value);document.querySelector('#partRate').value=selected.bpm+' BPM'};
+document.querySelector('#add').onclick=()=>{setAim(true);adding=true;aim.textContent='Tap to add the new point';canvas.focus({preventScroll:true})};
+remove.onclick=()=>{points.splice(points.indexOf(selected),1);selected=points[0];setAim(false);updateParts();render(0)};
+
+for(const [id,label,min,max,n,unit] of specs){
+ const row=document.createElement('label'),out=document.createElement('output'),input=document.createElement('input');
+ input.type='range';input.min=min;input.max=max;input.setAttribute('aria-label',label);
+ row.append(label,out,input);document.querySelector('#sliders').append(row);controls[id]={input,out,unit};setValue(id,n);
+ input.oninput=()=>{selected.settings[id]=Number(input.value);setValue(id,selected.settings[id]);if(!playing){if(id==="orientation")render(0);else bop()}};
+}
+fit.ontoggle=()=>{if(ready&&!frame&&!exporting)render(0)};
+function render(elapsed,showGuides=fit.open,repeat=playing,target=ctx,source=original){
+ target.drawImage(source,0,0);
+ for(const p of points)drawPart(p,elapsed,false,repeat,target,source);
+ if(showGuides)for(const p of points)drawPart(p,0,true,repeat,target,source);
+}
+function drawPart(p,elapsed,guide,repeat,ctx,source){
+ const beat=60000/(p.custom?p.bpm:Number(tempo.value));
+ const phase=repeat?(elapsed%beat)/beat:Math.min(1,elapsed/450);
+ const depth=guide?0:strength*Math.sin(Math.PI*phase)**2*(1+.24*Math.sin(2*Math.PI*phase));
+ const W=source.width,H=source.height,X=p.x*W,Y=p.y*H,R=p.radius*Math.min(W,H),values=p.settings;
+ const rx=R*values.width/100,ry=R*1.18*values.height/100;
+ const orientation=values.orientation*Math.PI/180;
+ const offsetX=rx*values.side/100,offsetY=ry*values.pivot/100;
+ const px=X+offsetX*Math.cos(orientation)-offsetY*Math.sin(orientation);
+ const py=Y+offsetX*Math.sin(orientation)+offsetY*Math.cos(orientation);
+ const reverse=phase>.5?Math.sin(Math.PI*(phase-.5)*2)**2*values.return/100:0;
+ const rotation=(depth-reverse)*values.angle*Math.PI/180;
+ // Nested feathered ellipses blend the moving center into the fixed photograph.
+ for(let i=0;depth && i<24;i++){
+  const t=(i+1)/24,k=t*t*(3-2*t),r=1+values.blend/100*(1-t);
+  ctx.save();ctx.beginPath();ctx.ellipse(X,Y,r*rx,r*ry,orientation,0,Math.PI*2);ctx.clip();
+  ctx.translate(px,py+depth*k*values.travel/100*ry);ctx.rotate(k*rotation);ctx.translate(-px,-py);ctx.drawImage(source,0,0);ctx.restore();
+ }
+ if(guide){ctx.save();ctx.lineWidth=Math.max(2,W/400);ctx.strokeStyle=p===selected?'#91f6c0':'#e2e8e5';ctx.globalAlpha=p===selected?1:.45;ctx.beginPath();ctx.ellipse(X,Y,rx,ry,orientation,0,2*Math.PI);ctx.stroke();ctx.fillStyle='#ffcc58';ctx.beginPath();ctx.arc(px,py,Math.max(4,W/150),0,2*Math.PI);ctx.fill();ctx.restore()}
+}
+const aim=document.querySelector('#aim');
+function setAim(on){aiming=on;adding=false;aim.textContent=on?'Tap to place the selected point':'Move point';canvas.style.cursor=on?'crosshair':'pointer'}
+aim.onclick=()=>setAim(!aiming);
+document.querySelector('#change').onclick=()=>file.click();
+function animate(now){
+ const elapsed=now-start;
+ render(elapsed);
+ if(playing||elapsed<450)frame=requestAnimationFrame(animate);else frame=0;
+}
+function bop(){if(!ready||exporting)return;start=performance.now();if(!frame)frame=requestAnimationFrame(animate)}
+canvas.onclick=e=>{if(exporting)return;if(aiming){
+ const b=canvas.getBoundingClientRect(),x=(e.clientX-b.left)/b.width,y=(e.clientY-b.top)/b.height;
+ if(adding){let n=2;while(points.some(p=>p.name==='Part '+n))n++;selected=point('Part '+n,x,y,.09);selected.settings.pivot=0;points.push(selected)}
+ else{selected.x=x;selected.y=y}
+ generation++;setAim(false);updateParts();
+ }bop()};window.onkeydown=e=>{if(e.code==='Space'&&['BODY','CANVAS'].includes(document.activeElement.tagName)){e.preventDefault();if(!e.repeat)bop()}};
+canvas.onkeydown=e=>{if(e.key==='Enter')bop()};
+loop.onclick=()=>{playing=!playing;loop.textContent=playing?'Ⅱ Pause':'▶ Auto-bop';loop.setAttribute('aria-pressed',playing);if(playing)bop();else{cancelAnimationFrame(frame);frame=0;render(0)}};
+tempo.oninput=()=>{document.querySelector('#bpm').value=tempo.value+' BPM'};
+document.querySelector('#choose').onclick=()=>file.click();
+function loadPhoto(url){return new Promise((resolve,reject)=>{const img=new Image();img.onerror=reject;img.onload=()=>{
+ try{const ticket=++generation,scale=Math.min(1,1100/img.width,850/img.height);
+ canvas.width=original.width=Math.max(1,Math.round(img.width*scale));canvas.height=original.height=Math.max(1,Math.round(img.height*scale));
+ const stage=canvas.parentElement;stage.style.aspectRatio=canvas.width+'/'+canvas.height;stage.style.width='min(100%, '+(65*canvas.width/canvas.height)+'svh)';
+ base.drawImage(img,0,0,canvas.width,canvas.height);sourcePhoto=img;cx=.5;cy=.29;radius=.15;
+ tilt=(Math.random()<.5?-1:1)*(.04+.095*Math.random());lift=.07+.12*Math.random();strength=.9+.2*Math.random();
+ points.length=0;const head=point('Head',cx,cy,radius);points.push(head);selected=head;
+ head.settings.angle=Math.round(tilt*180/Math.PI);head.settings.travel=Math.round(lift*100);updateParts();fit.hidden=false;
+ aim.hidden=false;setAim(true);ready=true;render(0);document.querySelector('.pick').hidden=true;loop.disabled=false;exportButton.disabled=false;
+ if('FaceDetector' in window){try{new FaceDetector({fastMode:true,maxDetectedFaces:1}).detect(original).then(f=>{if(ticket!==generation||exporting||!f.length)return;const b=f[0].boundingBox;cx=(b.x+b.width/2)/canvas.width;cy=(b.y+b.height*.42)/canvas.height;radius=Math.max(.05,b.width*.62/Math.min(canvas.width,canvas.height));Object.assign(head,{x:cx,y:cy,radius});setAim(false);bop()}).catch(()=>{})}catch{}}
+ resolve()}catch(e){reject(e)}
+ };img.src=url})}
+file.onchange=async()=>{if(!file.files[0])return;const url=URL.createObjectURL(file.files[0]);try{await loadPhoto(url);bop()}catch{document.querySelector('#message').textContent='Choose the original WEBP, PNG, or JPEG photo.'}finally{URL.revokeObjectURL(url);file.value=""}};
+const exportButton=document.querySelector('#export'),exportStatus=document.querySelector('#exportStatus');
+const videoName=document.querySelector('#videoName'),saveVideo=document.querySelector('#saveVideo');
+let exporting=false,videoUrl;
+function filename(extension){
+ const cleaned=videoName.value.trim().replace(/[<>:"/\|?*\\]/g,'-').replace(/\.(mp4|webm)$/i,'').replace(/[. ]+$/,'');
+ return (cleaned||'photo-headbop')+'.'+extension;
+}
+exportButton.onclick=async()=>{
+ if(exporting||!ready)return;
+ if(!canvas.captureStream||!window.MediaRecorder){
+  exportStatus.textContent='Video export is unavailable here. Open this HTML file in Chrome or Edge.';
+  return;
+ }
+ const seconds=Number(document.querySelector('#duration').value);
+ const mimeType=['video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(type=>MediaRecorder.isTypeSupported(type));
+ const fps=Number(document.querySelector('#fps').value);
+ const limit=Number(document.querySelector('#resolution').value);
+ const quality=Number(document.querySelector('#quality').value);
+ const scale=Math.min(1,limit/Math.max(sourcePhoto.naturalWidth,sourcePhoto.naturalHeight));
+ const output=document.createElement('canvas'),source=document.createElement('canvas');
+ output.width=source.width=Math.max(2,2*Math.round(sourcePhoto.naturalWidth*scale/2));
+ output.height=source.height=Math.max(2,2*Math.round(sourcePhoto.naturalHeight*scale/2));
+ const bitrate=Math.min(85000000,Math.max(5000000,Math.round(output.width*output.height*fps*.25*quality)));
+ const target=output.getContext('2d',{alpha:false});
+ const photoContext=source.getContext('2d',{alpha:false});
+ let stream,recorder,recordingFrame;
+ exporting=true;
+ const controlsToLock=[...document.querySelectorAll('button,input,select')].filter(control=>!control.disabled);
+ controlsToLock.forEach(control=>control.disabled=true);
+ cancelAnimationFrame(frame);frame=0;
+ try{
+  photoContext.imageSmoothingQuality='high';
+  photoContext.drawImage(sourcePhoto,0,0,source.width,source.height);
+  target.imageSmoothingQuality='high';
+  render(0,false,true,target,source);
+  stream=output.captureStream(fps);
+  recorder=new MediaRecorder(stream,{...(mimeType?{mimeType}:{}),videoBitsPerSecond:bitrate});
+  const chunks=[];
+  const recorded=new Promise((resolve,reject)=>{
+   recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+   recorder.onerror=()=>reject(new Error('Recording failed'));
+   recorder.onstop=()=>resolve(new Blob(chunks,{type:recorder.mimeType||chunks[0]?.type||'video/webm'}));
+  });
+  recorder.start();
+  const started=performance.now();
+  let previousFrame=-1;
+  function recordFrame(now){
+   const elapsed=now-started;
+   const frameIndex=Math.floor(elapsed*fps/1000);
+   if(frameIndex!==previousFrame){
+    render(Math.min(elapsed,seconds*1000),false,true,target,source);
+    previousFrame=frameIndex;
+   }
+   exportStatus.textContent='Recording '+Math.min(seconds,Math.floor(elapsed/1000)+1)+' / '+seconds+' seconds';
+   if(elapsed>=seconds*1000){if(recorder.state==='recording')recorder.stop();return}
+   recordingFrame=requestAnimationFrame(recordFrame);
+  }
+  recordingFrame=requestAnimationFrame(recordFrame);
+  const video=await recorded;
+  if(!video.size)throw new Error('Empty recording');
+  if(videoUrl)URL.revokeObjectURL(videoUrl);
+  videoUrl=URL.createObjectURL(video);
+  const extension=video.type.includes('mp4')?'mp4':'webm';
+  saveVideo.href=videoUrl;
+  saveVideo.download=filename(extension);
+  saveVideo.hidden=false;
+  saveVideo.onclick=()=>{saveVideo.download=filename(extension)};
+  saveVideo.click();
+  exportStatus.textContent='Video ready. Check Downloads or select Save finished video.';
+ }catch{
+  exportStatus.textContent='Video export failed. Try opening this HTML file in Chrome or Edge.';
+ }finally{
+  cancelAnimationFrame(recordingFrame);
+  if(recorder?.state==='recording')recorder.stop();
+  stream?.getTracks().forEach(track=>track.stop());
+  controlsToLock.forEach(control=>control.disabled=false);
+  exporting=false;
+  if(playing)bop();else render(0);
+ }
+};
+// Automatically use the original when both downloaded files are in one folder.
+loadPhoto('Smith-D-USATSI-27139742-2270643430.webp').catch(()=>{});
+</script></html>
